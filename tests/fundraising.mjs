@@ -1,0 +1,261 @@
+import assert from 'node:assert/strict'
+import { chromium, webkit } from 'playwright'
+import { createServer, preview } from 'vite'
+const dev = await createServer({
+  optimizeDeps: { noDiscovery: true, include: [] },
+  server: { middlewareMode: true, hmr: false },
+  appType: 'custom',
+})
+try {
+  const { seed } = await dev.ssrLoadModule('/src/data.ts')
+  const { seedFunds, duplicate } = await dev.ssrLoadModule('/src/fund/model.ts')
+  const { cup, record, clockNow, seating } = await dev.ssrLoadModule('/src/fund/engine.ts')
+  const { metrics } = await dev.ssrLoadModule('/src/fund/finance.ts')
+  const [game, poker, alpine] = seedFunds(2027, seed(2027).members)
+  const play = (m, home = 3, away = 1) => {
+    game.scores = record(game, m, { a: m.a.id, b: m.b.id, home, away, live: false })
+  }
+  const data = cup(game)
+  assert.equal(data.groups.length, 16)
+  assert.equal(data.games.length, 127)
+  assert.equal(new Set(data.games.map((m) => m.time + '-' + m.station)).size, 127)
+  for (const m of data.games.filter((x) => !x.round && (!x.score || x.score.live))) play(m)
+  assert.equal(cup(game).groups.filter((g) => g.complete).length, 16)
+  for (let i = 0; i < 5; i++) for (const m of cup(game).knockout[i]) play(m)
+  assert.ok(cup(game).final.winner)
+  play(cup(game).knockout[0][0], 0, 2)
+  assert.equal(cup(game).final.winner, undefined)
+  assert.ok(cup(game).knockout[3][1].winner)
+  const level = clockNow(poker.levels, { level: 0, left: 1200, started: 1000 }, 3601000)
+  assert.equal(level.level, 3)
+  assert.equal(level.left, 600)
+  poker.guests.slice(10).forEach((g, i) => (g.out = i + 11))
+  const seats = seating(poker).filter((g) => !g.out)
+  assert.equal(new Set(seats.map((g) => g.table)).size, 1)
+  assert.equal(new Set(seats.map((g) => g.seat)).size, 10)
+  assert.equal(duplicate(poker, 2027).guests.length, 0)
+  const original = metrics(alpine, true)
+  assert.equal(original.net, original.gross - original.expense)
+  assert.equal(metrics(alpine, true, original.breakEven).net >= 0, true)
+  assert.ok(metrics(alpine, true, original.breakEven - 1).net < 0)
+  console.log('All 127 fixtures, corrections, clock rollover, final table and break-even logic passed')
+} finally {
+  await dev.close()
+}
+const server = await preview({ preview: { host: '127.0.0.1', port: 4191 } })
+const base = server.resolvedUrls.local[0]
+const b = await (process.env.WEBKIT ? webkit : chromium).launch()
+const ctx = await b.newContext({ viewport: { width: 1366, height: 900 } })
+const p = await ctx.newPage()
+p.setDefaultTimeout(5000)
+const errors = []
+p.on('pageerror', (e) => {
+  errors.push(e.message)
+  console.error(e)
+})
+const btn = (name, scope = p) => scope.getByRole('button', { name, exact: true })
+const click = (name, scope) => btn(name, scope).click()
+const tab = async (name) => {
+  await p.getByRole('tab', { name, exact: true }).click()
+  await p.getByRole('tab', { name, exact: true, selected: true }).waitFor()
+}
+const modal = p.getByRole('dialog')
+const enter = (n, v, scope = p) => scope.locator('[name="' + n + '"]').fill(v)
+const load = async (hash) => {
+  await p.goto(base + '#' + hash)
+  await p.waitForTimeout(170)
+  await p.locator('h1').first().waitFor()
+}
+const read = async (id) =>
+  await p.evaluate(
+    (key) => JSON.parse(localStorage.getItem('bulldogs:funds:v1:2027')).find((e) => e.id === key),
+    id,
+  )
+try {
+  await load('fundraising')
+  assert.equal(await p.locator('.event-card').count(), 3)
+  await click('Tournament bracket')
+  await p.locator('.fixture').first().click()
+  await enter('home', '3', modal)
+  await click('Save result', modal)
+  await modal.waitFor({ state: 'hidden' })
+  assert.equal((await read('fifa')).scores['k1-0'].home, 3)
+  const winner = (await p.locator('.winner').first().innerText()).split('\n')[0]
+  assert.ok(
+    (await p.locator('.bracket-grid section').nth(1).locator('.fixture').first().innerText()).includes(
+      winner,
+    ),
+  )
+  await click('Finish groups in demo')
+  await click('Complete group stage')
+  await click('Groups & scores')
+  await p.getByText('Complete', { exact: true }).first().waitFor()
+  await click('Venue display')
+  await p.locator('.venue').waitFor()
+  await click('Workspace')
+  await load('event/2027/fifa')
+  await click('Join waitlist')
+  await enter('name', 'Backup Player')
+  await enter('email', 'backup@example.org')
+  await click('Join waitlist', p.locator('#registration'))
+  await p.getByText('On the waitlist').waitFor()
+  await load('fundraising/fifa/registrations')
+  await p.getByLabel('Name or ticket ID').fill('fifa-0')
+  await btn('Manage').first().click()
+  await click('Refund ticket')
+  await click('Confirm refund')
+  await p.getByLabel('Name or ticket ID').fill('Backup Player')
+  await btn('Manage').first().click()
+  await click('Promote from waitlist')
+  await btn('Manage').first().click()
+  await click('Record demo payment')
+  await click('Check in')
+  await click('Tournament bracket')
+  await click('Draw groups')
+  await click('Draw groups', modal)
+  await modal.waitFor({ state: 'hidden' })
+  const redrawn = await read('fifa')
+  assert.equal(new Set(redrawn.draw).size, 64)
+  assert.equal(redrawn.guests.find((g) => g.name === 'Backup Player').checked, true)
+  assert.equal(Object.keys(redrawn.scores).length, 0)
+  await load('event/2027/poker')
+  assert.equal(await btn('Select ticket').count(), 0)
+  assert.equal(await p.locator('aside').count(), 0)
+  await load('fundraising/poker/risk')
+  assert.ok(await btn('Approve event format').isDisabled())
+  for (const c of await p.getByRole('checkbox').all()) await c.check()
+  await click('Approve event format')
+  await click('Open registration')
+  await load('event/2027/poker')
+  await click('Select ticket')
+  await enter('name', 'Avery Green')
+  await enter('email', 'avery@example.org')
+  await p.getByLabel('Promo code (optional)').fill('DOGS10')
+  await click('Register · $45 (10% off)')
+  await p.locator('.ticket-pass .qr').waitFor()
+  await load('fundraising/poker/clock')
+  const monitor = await ctx.newPage()
+  monitor.setDefaultTimeout(5000)
+  await monitor.goto(base + '#fundraising/poker/display')
+  await monitor.locator('.poker-clock').waitFor()
+  await click('Start')
+  await btn('Pause', monitor).waitFor()
+  await p.waitForTimeout(1300)
+  await click('Pause')
+  assert.ok((await read('poker')).clock.left < 1200)
+  await click('Next level')
+  await p.reload()
+  await p.getByText('50 / 100', { exact: true }).waitFor()
+  await click('Reset')
+  await monitor.locator('.poker-clock strong').filter({ hasText: '20:00' }).waitFor()
+  await monitor.close()
+  await click('Tables & leaderboard')
+  await btn('Eliminate').first().click()
+  await click('Undo elimination')
+  assert.ok(!(await read('poker')).guests.some((g) => g.out))
+  await click('Venue display')
+  await p.locator('.poker-clock').waitFor()
+  await click('Workspace')
+  console.log(
+    'Interactive knockout scoring, poker approval, public registration, simulated payment, QR and clock passed',
+  )
+  await load('fundraising/alpine/rooms')
+  const unassigned = await p.locator('.bed-queue .bed-guest').count()
+  await p.locator('.bed-queue .bed-guest>button').first().click()
+  await btn('Assign here').first().click()
+  assert.equal(await p.locator('.bed-queue .bed-guest').count(), unassigned - 1)
+  await click('Auto-assign beds')
+  await p.getByText('Everyone has a bed').waitFor()
+  await click('Carpools')
+  await p
+    .getByLabel(/^Assign /)
+    .first()
+    .selectOption('car1')
+  await click('Profit calculator')
+  const previous = await p.locator('.panel h1').innerText()
+  await p.getByLabel('Accommodation ($)', { exact: true }).fill('7600')
+  assert.notEqual(await p.locator('.panel h1').innerText(), previous)
+  await click('Save plan & prices')
+  assert.equal((await read('alpine')).plan.lodging, 7600)
+  await tab('Registrations')
+  await btn('Manage').first().click()
+  await click('Reveal emergency contact')
+  await modal.getByText(/303-555/).waitFor()
+  await click('Close', modal)
+  await tab('Operations')
+  await enter('name', 'Cabin photos')
+  await click('Add activity')
+  await p.getByText('Cabin photos', { exact: true }).waitFor()
+  await tab('Volunteers')
+  await enter('job', 'Gear pickup')
+  await click('Add shift')
+  await p.getByText('Gear pickup', { exact: true }).waitFor()
+  await tab('Sponsors')
+  await enter('name', 'Valley Tours')
+  await enter('placement', 'Village outing')
+  await enter('amount', '550')
+  await click('Add sponsor')
+  await p.getByText('Village outing', { exact: true }).waitFor()
+  await tab('Post-event review')
+  await enter('lessons', 'Group transport worked well')
+  await click('Save review')
+  await p.reload()
+  await p.locator('[name="lessons"]').waitFor()
+  assert.equal(await p.locator('[name="lessons"]').inputValue(), 'Group transport worked well')
+  await click('Fundraising', p.locator('main'))
+  await click('Create event')
+  await click('Social event')
+  await click('Continue')
+  await modal.getByLabel('Event name').fill('Season welcome')
+  await modal.getByLabel('Location').fill('City Park')
+  await modal.getByLabel('Public description').fill('Bring the family for a picnic.')
+  for (let i = 0; i < 4; i++) await click('Continue', modal)
+  await click('Publish event', modal)
+  await p.getByRole('heading', { name: 'Season welcome' }).waitFor()
+  await click('Duplicate')
+  await modal.getByLabel('Event name').fill('Season welcome 2')
+  for (let i = 0; i < 4; i++) await click('Continue', modal)
+  await click('Save draft', modal)
+  await p.getByRole('heading', { name: 'Season welcome 2' }).waitFor()
+  console.log(
+    'Cabin assignment, carpool, model inputs, restricted contacts, publication and duplication passed',
+  )
+  await load('fundraising/alpine/registrations')
+  await click('User profile')
+  await p.getByRole('menuitem', { name: 'Treasurer' }).click()
+  await load('fundraising/alpine/registrations')
+  assert.equal(await btn('Manage').count(), 0)
+  await click('User profile')
+  await p.getByRole('menuitem', { name: 'Council member' }).click()
+  await p.setViewportSize({ width: 390, height: 844 })
+  for (const hash of [
+    'fundraising',
+    'fundraising/fifa',
+    'fundraising/fifa/bracket',
+    'fundraising/fifa/groups',
+    'fundraising/poker/clock',
+    'fundraising/poker/tables',
+    'fundraising/alpine/rooms',
+    'fundraising/alpine/calculator',
+    'fundraising/alpine/registrations',
+    'event/2027/fifa',
+    'event/2027/poker',
+    'event/2027/alpine',
+  ]) {
+    await load(hash)
+    const width = await p.evaluate(() => document.documentElement.scrollWidth)
+    assert.ok(width <= 391, hash + ' width ' + width)
+    if (hash.startsWith('event')) assert.equal(await p.getByText(/303-555/).count(), 0)
+  }
+  await btn('Select ticket').first().click()
+  await enter('name', 'Mia Demo')
+  await enter('email', 'mia@example.org')
+  await enter('contact', 'Alex Demo')
+  await click('Register · $410')
+  await p.locator('.ticket-pass').waitFor()
+  assert.deepEqual(errors, [])
+  console.log('Mobile layouts, privacy, early bird checkout passed')
+} finally {
+  await b.close()
+  await server.close()
+}
