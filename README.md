@@ -50,3 +50,4 @@ Open `#fundraising` from the council account for the $50,000 annual net fundrais
 
 The [USAFL Austin club page](https://aussierulesusa.com/clubs/austin-crows/) supplied the Austin Crows badge for the sample fixture. See [website image notes](./src/site/images.md) for the generated player and kit visuals. The club's [introductory guide](https://www.denverbulldogs.com/what-is-aussie-rules) provides context on the sport.
 # Denver-Bulldogs-Website
+# Denver-Bulldogs-Website
